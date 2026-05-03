@@ -1,0 +1,6 @@
+{
+  "name": "대구·경북 날씨 대시보드",
+  "description": "기상청 API허브를 이용한 대구·안동·포항 오늘 예상 낮 최고기온 MVP",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}
