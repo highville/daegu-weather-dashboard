@@ -555,14 +555,7 @@ export default function App() {
               title="대구·경북 기상특보" 
               headerExtra={
                 <div className="flex gap-1.5">
-                  {warningsData?.warnings.counts && warningsData.warnings.counts.total > 0 ? (
-                    <>
-                      {warningsData.warnings.counts.active > 0 && <Badge variant="error">{warningsData.warnings.counts.active}건 발효 중</Badge>}
-                      {warningsData.warnings.counts.preliminary > 0 && <Badge variant="warning">예비특보 {warningsData.warnings.counts.preliminary}건</Badge>}
-                    </>
-                  ) : (
-                    <Badge variant="default">발효 중 없음</Badge>
-                  )}
+                  {warningsData?.warnings.summary && <span className="text-[10px] font-bold text-slate-400">{warningsData.warnings.summary}</span>}
                 </div>
               }
             >

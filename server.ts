@@ -1451,19 +1451,130 @@ async function startServer() {
     return "경북";
   };
 
+  const TM_EF_PRECIS_MAP: Record<string, string> = {
+    "0259": "새벽(00~03시)",
+    "0559": "새벽(03~06시)",
+    "0859": "아침(06~09시)",
+    "1159": "오전(09~12시)",
+    "1459": "낮(12~15시)",
+    "1759": "늦은 오후(15~18시)",
+    "2059": "저녁(18~21시)",
+    "2359": "밤(21~24시)",
+    "1158": "오전(06~12시)",
+    "1758": "오후(12~18시)",
+    "0558": "새벽(00~06시)",
+    "2358": "밤(18~24시)",
+    "1458": "오후(12~18시)"
+  };
+
+  const GYEONGBUK_REGION_ORDER = [
+    "구미", "영천", "경산", "청도", "고령", "성주", "칠곡", "김천", "상주", "문경", 
+    "예천", "안동", "영주", "의성", "청송", "영양", "봉화", "울릉도.독도", "영덕", 
+    "울진", "포항", "경주", "경북북동산지"
+  ];
+
+  const formatTmEfWithPrecis = (tmEf: string) => {
+    if (!tmEf || tmEf.length < 12) return tmEf;
+    const datePart = `${tmEf.slice(0, 4)}-${tmEf.slice(4, 6)}-${tmEf.slice(6, 8)}`;
+    const timePart = tmEf.slice(8, 12);
+    const precis = TM_EF_PRECIS_MAP[timePart];
+    return precis ? `${datePart} ${precis}` : formatYmdhm(tmEf);
+  };
+
+  const simplifyWarningRegionName = (name: string) => {
+    let text = String(name || "").trim();
+    if (!text) return "";
+
+    if (text.includes("울릉도") || text.includes("독도")) {
+      return "울릉도.독도";
+    }
+    if (text.includes("먼바다") || text.includes("앞바다") || text.includes("연안바다")) {
+      return text;
+    }
+    if (text.includes("경북북동산지")) {
+      return "경북북동산지";
+    }
+
+    text = text
+      .replace(/광역시/g, "")
+      .replace(/특별시/g, "")
+      .replace(/특별자치시/g, "")
+      .replace(/특별자치도/g, "")
+      .replace(/자치도/g, "")
+      .replace(/시평지$/g, "")
+      .replace(/군평지$/g, "")
+      .replace(/시$/g, "")
+      .replace(/군$/g, "")
+      .replace(/구$/g, "");
+
+    return text.trim();
+  };
+
+  const classifyWarningRegion = (row: any) => {
+    const regId = String(row.REG_ID || "").trim();
+    const regKo = String(row.REG_KO || "").trim();
+
+    if (regId === "L1070100") {
+      return { group: "daeguCore", displayName: "대구" };
+    }
+    if (regId === "L1070200") {
+      return { group: "daeguGunwi", displayName: "군위" };
+    }
+    if (regId === "L1072100" || regKo.includes("울릉도") || regKo.includes("독도")) {
+      return { group: "gyeongbuk", displayName: "울릉도.독도" };
+    }
+    if (regId === "L1075020" || regKo.includes("경북북동산지")) {
+      return { group: "gyeongbuk", displayName: "경북북동산지" };
+    }
+    if (regId.startsWith("L107")) {
+      return { group: "gyeongbuk", displayName: simplifyWarningRegionName(regKo) };
+    }
+    if (
+      regId.startsWith("S113") ||
+      regKo.includes("동해남부") ||
+      regKo.includes("먼바다") ||
+      regKo.includes("앞바다") ||
+      regKo.includes("연안바다")
+    ) {
+      if (regKo.includes("제주")) return null;
+      return { group: "sea", displayName: regKo };
+    }
+    return null;
+  };
+
+  const sortGyeongbukRegions = (regions: string[]) => {
+    return [...regions].sort((a, b) => {
+      const aIdx = GYEONGBUK_REGION_ORDER.indexOf(a);
+      const bIdx = GYEONGBUK_REGION_ORDER.indexOf(b);
+      if (aIdx !== -1 && bIdx !== -1) return aIdx - bIdx;
+      if (aIdx !== -1) return -1;
+      if (bIdx !== -1) return 1;
+      return a.localeCompare(b, "ko");
+    });
+  };
+
+  const buildDaeguDisplayRegion = (hasDaeguCore: boolean, hasGunwi: boolean) => {
+    if (hasDaeguCore && hasGunwi) return "대구";
+    if (hasDaeguCore && !hasGunwi) return "대구(군위 제외)";
+    if (!hasDaeguCore && hasGunwi) return "대구 군위";
+    return null;
+  };
+
   const parseNowWarningRows = (rawText: string) => {
     if (!rawText) return [];
     return rawText
       .split(/\r?\n/)
       .map(line => line.trim())
-      .filter(Boolean)
-      .filter(line => !line.startsWith("#"))
-      .filter(line => line.includes(","))
+      .filter(line => {
+        if (!line || line.startsWith("#")) return false;
+        if (!line.includes(",")) return false;
+        const normalizedLine = line.replace(/=$/, "").trim();
+        return /^[LS]\d{7}/.test(normalizedLine);
+      })
       .map(line => {
         const cols = line.split(",").map(v => v.replace(/=$/, "").trim());
         if (cols.length < 9) return null;
         const [REG_UP, REG_UP_KO, REG_ID, REG_KO, TM_FC, TM_EF, WRN, LVL, CMD, ED_TM] = cols;
-        if (!REG_UP || !REG_ID || !TM_FC || !WRN || !LVL || !CMD) return null;
         return {
           REG_UP, REG_UP_KO, REG_ID, REG_KO, TM_FC, TM_EF, WRN, LVL, CMD, ED_TM, rawLine: line
         };
@@ -1655,258 +1766,159 @@ async function startServer() {
 
     return items;
   };
-  // API Route: Weather Warnings (DG/GB)
   app.get("/api/weather/warnings", async (req, res) => {
     const authKey = process.env.KMA_AUTH_KEY;
     if (!authKey) return res.status(500).json({ error: "KMA_AUTH_KEY missing" });
 
     const kstNow = getKstNow();
     
-    const getSortScore = (item: any) => {
-      let score = 0;
-      if (item.warningLevel === "경보") score += 30;
-      else if (item.warningLevel === "주의보") score += 20;
-      else if (item.warningLevel === "예비특보") score += 10;
-
-      const typeWeights: Record<string, number> = {
-        "태풍": 100, "호우": 90, "대설": 85, "강풍": 80, "풍랑": 75,
-        "폭염": 70, "한파": 70, "건조": 60, "황사": 50, "안개": 40, "해일": 30
-      };
-      score += (typeWeights[item.warningType] || 0);
-      return score;
-    };
-
     try {
-      // 1. Primary: wrn_now_data.php
-      const raw1Url = new URL("https://apihub.kma.go.kr/api/typ01/url/wrn_now_data.php");
-      raw1Url.searchParams.set("fe", "f");
-      raw1Url.searchParams.set("disp", "0");
-      raw1Url.searchParams.set("help", "1");
-      raw1Url.searchParams.set("authKey", authKey);
-      const raw1 = await fetchKmaText(raw1Url.toString());
-
-      // 2. Fallback: wrn_now_data_new.php
-      const raw2Url = new URL("https://apihub.kma.go.kr/api/typ01/url/wrn_now_data_new.php");
-      raw2Url.searchParams.set("fe", "f");
-      raw2Url.searchParams.set("disp", "0");
-      raw2Url.searchParams.set("help", "1");
-      raw2Url.searchParams.set("authKey", authKey);
-      const raw2 = await fetchKmaText(raw2Url.toString());
-
-      // 3. Fallback: wrn_met_data.php (96h)
-      const now = new Date(new Date().getTime() + 9 * 60 * 60 * 1000);
-      const fourDaysAgo = new Date(now.getTime() - 96 * 60 * 60 * 1000);
-      const tmfc2 = `${now.getUTCFullYear()}${pad2(now.getUTCMonth() + 1)}${pad2(now.getUTCDate())}${pad2(now.getUTCHours())}${pad2(now.getUTCMinutes())}`;
-      const tmfc1 = `${fourDaysAgo.getUTCFullYear()}${pad2(fourDaysAgo.getUTCMonth() + 1)}${pad2(fourDaysAgo.getUTCDate())}${pad2(fourDaysAgo.getUTCHours())}${pad2(fourDaysAgo.getUTCMinutes())}`;
+      // 1. Primary: wrn_now_data_new.php
+      const primaryUrl = new URL("https://apihub.kma.go.kr/api/typ01/url/wrn_now_data_new.php");
+      primaryUrl.searchParams.set("fe", "f");
+      primaryUrl.searchParams.set("disp", "0");
+      primaryUrl.searchParams.set("help", "1");
+      primaryUrl.searchParams.set("authKey", authKey);
       
-      const raw3Url = new URL("https://apihub.kma.go.kr/api/typ01/url/wrn_met_data.php");
-      raw3Url.searchParams.set("reg", "0");
-      raw3Url.searchParams.set("wrn", "A");
-      raw3Url.searchParams.set("tmfc1", tmfc1);
-      raw3Url.searchParams.set("tmfc2", tmfc2);
-      raw3Url.searchParams.set("disp", "1");
-      raw3Url.searchParams.set("help", "1");
-      raw3Url.searchParams.set("authKey", authKey);
-      const raw3 = await fetchKmaText(raw3Url.toString());
-
-      const allApiRawText = raw1 + "\n" + raw2 + "\n" + raw3;
-      
-      const allRows = [
-        ...parseNowWarningRows(raw1), 
-        ...parseNowWarningRows(raw2), 
-        ...parseNowWarningRows(raw3)
-      ];
-
-      const structuredItems = allRows
-        .filter(row => isDaeguGyeongbukRow(row) && isActiveCommand(row.CMD))
-        .map(row => {
-           const warningType = normalizeWarningType(row.WRN);
-           const warningLevel = normalizeWarningLevel(row.LVL);
-           const regName = warningRegionMap[row.REG_ID]?.regName || row.REG_KO;
-           
-           if (isBrokenKorean(warningType) || isBrokenKorean(regName)) {
-             return null;
-           }
-
-           const region = regName;
-           const normUpper = getNormalizedRegionUpper({ regionUpper: row.REG_UP_KO, region, regionCode: row.REG_ID });
-
-           return {
-             warningName: makeWarningName(row.WRN, row.LVL),
-             warningType,
-             warningLevel,
-             command: normalizeCommand(row.CMD),
-             region,
-             regionUpper: normUpper,
-             regionCode: row.REG_ID,
-             issuedAt: row.TM_FC,
-             issuedAtLabel: formatYmdhm(row.TM_FC),
-             effectiveAt: row.TM_EF,
-             effectiveAtLabel: formatYmdhm(row.TM_EF),
-             severity: getSeverity(row.LVL),
-             status: "active",
-             sourceApi: "wrn_now_data"
-           };
-        })
-        .filter((item): item is any => item !== null);
-
-      // 4. Raw Text Fallback
-      const rawTextItems = [
-        ...parseWarningText(raw1),
-        ...parseWarningText(raw2),
-        ...parseWarningText(raw3)
-      ];
-
-      // 5. Final Fallback: KMA HTML Page
-      let kmaHtmlText = "";
-      let htmlItems: any[] = [];
+      let rawText = "";
       try {
-        // We always try to get the HTML text as it contains descriptive labels like "(군위 제외)"
-        kmaHtmlText = await fetchKmaText("https://www.kma.go.kr/weather/special/special_day_05.jsp");
-        htmlItems = parseWarningText(kmaHtmlText);
-        htmlItems.forEach(item => { item.sourceApi = "kma_html_fallback"; });
-      } catch (e) {
-        console.error("[warnings-html-fallback-failed]", e);
+        rawText = await fetchKmaText(primaryUrl.toString());
+      } catch (err) {
+        console.warn("[weather-api] Primary warnings API failed, trying fallback", err);
+        const fallbackUrl = new URL("https://apihub.kma.go.kr/api/typ01/url/wrn_now_data.php");
+        fallbackUrl.searchParams.set("fe", "f");
+        fallbackUrl.searchParams.set("disp", "0");
+        fallbackUrl.searchParams.set("help", "1");
+        fallbackUrl.searchParams.set("authKey", authKey);
+        rawText = await fetchKmaText(fallbackUrl.toString());
       }
 
-      const allItems = [...structuredItems, ...rawTextItems, ...htmlItems];
+      const rows = parseNowWarningRows(rawText);
       
-      const combinedScanText = allApiRawText + "\n" + kmaHtmlText;
-      
-      // Grouping and Merging
-  const groupedMap = new Map<string, any>();
-  allItems.forEach(item => {
-    // Basic filtering: Only Daegu/Gyeongbuk/Sea
-    const nReg = getNormalizedRegion(item.region);
-    const nUp = getNormalizedRegionUpper(item);
-    
-    // Skip non-target regions (Seoul, Jeju, etc.)
-    if (nUp !== "대구·경북" && !nReg.includes("동해남부") && !item.region.includes("대구") && !item.region.includes("경북")) {
-      return;
-    }
-    
-    // Explicitly skip Jeju-related sea areas as requested
-    if (item.region.includes("제주") || item.region.includes("서해") || item.region.includes("남해")) {
-       if (!item.region.includes("동해남부")) return;
-    }
+      // Filter indices for Daegu/Gyeongbuk and exclude Jeju/others
+      const filteredRows = rows.filter(row => classifyWarningRegion(row) !== null);
 
-    const groupKey = `${item.warningName}_${item.warningLevel}_${item.status || "active"}`;
-    
-    if (!groupedMap.has(groupKey)) {
-      groupedMap.set(groupKey, { 
-        ...item, 
-        regionItems: []
+      // Grouping logic
+      const groupedMap = new Map<string, any>();
+
+      filteredRows.forEach(row => {
+        const regionalInfo = classifyWarningRegion(row);
+        if (!regionalInfo) return;
+
+        const isPrelim = normalizeWarningLevel(row.LVL) === "예비특보";
+        const isActive = !isPrelim && !row.CMD.includes("해제");
+        
+        if (!isPrelim && !isActive) return;
+
+        const section = isPrelim ? "preliminary" : "active";
+        const wrn = normalizeWarningType(row.WRN);
+        const lvl = normalizeWarningLevel(row.LVL);
+        const groupKey = `${section}:${wrn}:${lvl}`;
+
+        if (!groupedMap.has(groupKey)) {
+          groupedMap.set(groupKey, {
+            key: groupKey,
+            section,
+            wrn,
+            lvl,
+            warningName: makeWarningName(row.WRN, row.LVL),
+            warningType: wrn,
+            warningLevel: lvl,
+            command: normalizeCommand(row.CMD),
+            tmFcList: new Set<string>(),
+            tmEfList: new Set<string>(),
+            hasDaeguCore: false,
+            hasGunwi: false,
+            regionGroups: {
+              gyeongbuk: new Set<string>(),
+              sea: new Set<string>()
+            },
+            severity: getSeverity(row.LVL),
+            status: "active",
+            sourceApi: "wrn_now_data_new"
+          });
+        }
+
+        const group = groupedMap.get(groupKey);
+        group.tmFcList.add(row.TM_FC);
+        group.tmEfList.add(row.TM_EF);
+
+        if (regionalInfo.group === "daeguCore") group.hasDaeguCore = true;
+        else if (regionalInfo.group === "daeguGunwi") group.hasGunwi = true;
+        else if (regionalInfo.group === "gyeongbuk") group.regionGroups.gyeongbuk.add(regionalInfo.displayName);
+        else if (regionalInfo.group === "sea") group.regionGroups.sea.add(regionalInfo.displayName);
       });
-    }
-    
-    const group = groupedMap.get(groupKey);
-    group.regionItems.push(item);
-  });
-  
-  const finalItems = Array.from(groupedMap.values()).map(group => {
-    const regionMap = new Map<string, Set<string>>(); // Category -> Labels
-    const timeInfo = {
-      issuedAtLabels: new Set<string>(),
-      effectiveAtLabels: new Set<string>()
-    };
 
-    // Process all items in group
-    group.regionItems.forEach((item: any) => {
-      timeInfo.issuedAtLabels.add(item.issuedAtLabel);
-      timeInfo.effectiveAtLabels.add(item.effectiveAtLabel);
+      const finalItems = Array.from(groupedMap.values()).map(group => {
+        const displayRegionGroups = [];
+        const gyeongbukRegions = sortGyeongbukRegions(Array.from(group.regionGroups.gyeongbuk));
+        const seaRegions = Array.from(group.regionGroups.sea).sort();
+        const daeguDisplay = buildDaeguDisplayRegion(group.hasDaeguCore, group.hasGunwi);
 
-      const expanded = expandGyeongbukParenthesizedRegion(item.region);
-      if (expanded) {
-        expanded.forEach(label => {
-          const cat = getRegionGroupKey(label);
-          if (!regionMap.has(cat)) regionMap.set(cat, new Set());
-          regionMap.get(cat)!.add(label);
-        });
-      } else {
-        const label = simplifyDisplayRegionLabel(item.region);
-        const cat = getRegionGroupKey(label);
-        if (!regionMap.has(cat)) regionMap.set(cat, new Set());
-        regionMap.get(cat)!.add(label);
-      }
-    });
-
-    // Special Rule: If "대구(군위 제외)" exists in raw text, prioritize it in Daegu group
-    const hasDaeguExclusion = combinedScanText.includes("대구(군위 제외)");
-    if (hasDaeguExclusion) {
-      const daeguSet = regionMap.get("daegu");
-      if (daeguSet) {
-        daeguSet.delete("대구");
-        daeguSet.delete("대구광역시");
-        daeguSet.delete("대구시");
-        daeguSet.add("대구(군위 제외)");
-      } else {
-        // If Daegu wasn't identified but raw text says so, we might want to add if the group contains it
-        // But usually it should be identified.
-      }
-    }
-
-    // Construct displayRegionGroups
-    const displayRegionGroups = [];
-    const categories = ["gyeongbuk", "daegu", "sea"];
-    categories.forEach(cat => {
-      const set = regionMap.get(cat);
-      if (set && set.size > 0) {
-        displayRegionGroups.push({
-          key: cat,
-          label: getRegionGroupLabel(cat),
-          regions: Array.from(set).sort()
-        });
-      }
-    });
-
-    const uniqueIssuedAt = Array.from(timeInfo.issuedAtLabels).filter(Boolean);
-    const uniqueEffectiveAt = Array.from(timeInfo.effectiveAtLabels).filter(Boolean);
-        
-        let issuedAtLabel = null;
-        let issuedAtNote = null;
-        if (uniqueIssuedAt.length === 1) {
-            issuedAtLabel = uniqueIssuedAt[0];
-        } else if (uniqueIssuedAt.length > 1) {
-            issuedAtNote = "지역별 발표시각 상이";
+        if (gyeongbukRegions.length > 0) {
+          displayRegionGroups.push({
+            key: "gyeongbuk",
+            label: "경북",
+            regions: gyeongbukRegions
+          });
         }
-        
-        let effectiveAtLabel = null;
-        let effectiveAtNote = null;
-        if (uniqueEffectiveAt.length === 1) {
-            effectiveAtLabel = uniqueEffectiveAt[0];
-        } else if (uniqueEffectiveAt.length > 1) {
-            effectiveAtNote = "지역별 발효시각 상이";
+
+        if (daeguDisplay) {
+          displayRegionGroups.push({
+            key: "daegu",
+            label: "대구",
+            regions: [daeguDisplay]
+          });
         }
+
+        if (seaRegions.length > 0) {
+          displayRegionGroups.push({
+            key: "sea",
+            label: "해상",
+            regions: seaRegions
+          });
+        }
+
+        const tmFcArr = Array.from(group.tmFcList).sort() as string[];
+        const tmEfArr = Array.from(group.tmEfList).sort() as string[];
+
+        const issuedAtLabel = tmFcArr.length === 1 ? formatYmdhm(tmFcArr[0]) : "지역별 발표시각 상이";
+        const effectiveAtLabel = tmEfArr.length === 1 
+          ? (group.section === "preliminary" ? formatTmEfWithPrecis(tmEfArr[0]) : formatYmdhm(tmEfArr[0])) 
+          : (group.section === "preliminary" ? "지역별 발효예상 상이" : "지역별 발효시각 상이");
 
         return {
           ...group,
-          region: displayRegionGroups.map(g => `${g.label}: ${g.regions.join("·")}`).join("\n"),
+          tmFcList: undefined,
+          tmEfList: undefined,
+          regionGroups: undefined,
           displayRegionGroups,
-          displayRegionsLabel: displayRegionGroups.map(g => `${g.label}: ${g.regions.join("·")}`).join("\n"),
+          issuedAt: tmFcArr[tmFcArr.length - 1],
           issuedAtLabel,
-          issuedAtNote,
-          effectiveAtLabel,
-          effectiveAtNote,
-          regionMap: undefined,
-          regionItems: undefined
+          effectiveAt: tmEfArr[0],
+          effectiveAtLabel
         };
       });
 
-      finalItems.sort((a, b) => getSortScore(b) - getSortScore(a) || (b.issuedAt || "").localeCompare(a.issuedAt || ""));
+      const getSortScore = (item: any) => {
+        let score = 0;
+        if (item.warningLevel === "경보") score += 30;
+        else if (item.warningLevel === "주의보") score += 20;
+        else if (item.warningLevel === "예비특보") score += 10;
 
-      const activeWarnings = sortWarningsForDisplay(
-        finalItems.filter(w => !isPreliminaryWarning(w))
-      ).map(w => ({ ...w, isPreliminary: false }));
+        const typeWeights: Record<string, number> = {
+          "태풍": 100, "호우": 90, "대설": 85, "강풍": 80, "풍랑": 75,
+          "폭염": 70, "한파": 70, "건조": 60, "황사": 50, "안개": 40, "해일": 30
+        };
+        score += (typeWeights[item.warningType] || 0);
+        return score;
+      };
 
-      const preliminaryWarnings = sortWarningsForDisplay(
-        finalItems.filter(w => isPreliminaryWarning(w))
-      ).map(w => ({ ...w, isPreliminary: true }));
-
-      const hasDry = combinedScanText.includes("건조주의보") || combinedScanText.includes("건조경보");
-      const hasDG = ["대구", "경북", "경상북도", "안동", "구미"].some(kw => combinedScanText.includes(kw));
-
-      let status: 'active' | 'none' | 'parse_failed' = finalItems.length > 0 ? "active" : "none";
+      const sortLogic = (a: any, b: any) => getSortScore(b) - getSortScore(a) || (b.issuedAt || "").localeCompare(a.issuedAt || "");
       
+      const activeWarnings = finalItems.filter(i => i.section === "active").sort(sortLogic);
+      const preliminaryWarnings = finalItems.filter(i => i.section === "preliminary").sort(sortLogic);
+
       let summary = "";
       if (activeWarnings.length > 0 && preliminaryWarnings.length > 0) {
         summary = `발효 중 ${activeWarnings.length}건 · 예비특보 ${preliminaryWarnings.length}건`;
@@ -1918,19 +1930,14 @@ async function startServer() {
         summary = "현재 대구·경북에 발효 중인 기상특보와 예비특보는 없습니다.";
       }
 
-      if (finalItems.length === 0 && hasDry && hasDG) {
-        status = "parse_failed";
-        summary = "대구·경북 특보 원문은 확인됐지만 파싱에 실패했습니다.";
-      }
-
       return res.json({
         warnings: {
           updatedAt: kstNow.iso,
           updatedAtLabel: kstNow.label,
-          source: "KMA APIHub wrn_now_data",
-          status,
+          source: "KMA APIHub wrn_now_data_new",
+          status: finalItems.length > 0 ? "active" : "none",
           summary,
-          items: finalItems,
+          items: [...activeWarnings, ...preliminaryWarnings],
           activeWarnings,
           preliminaryWarnings,
           counts: {
@@ -1940,18 +1947,9 @@ async function startServer() {
           }
         }
       });
-    } catch (error) {
-      console.error("Warning fetch failed:", error);
-      return res.status(500).json({
-        warnings: {
-          updatedAt: kstNow.iso,
-          updatedAtLabel: kstNow.label,
-          source: "KMA APIHub",
-          status: "none",
-          summary: "기상특보 조회를 실패했습니다.",
-          items: []
-        }
-      });
+    } catch (e) {
+      console.error("Warnings fetch error:", e);
+      return res.status(503).json({ error: "Warnings fetch failed" });
     }
   });
 
@@ -2125,57 +2123,101 @@ async function startServer() {
     }
 
     if (type === "warning") {
-        const primaryUrl = new URL("https://apihub.kma.go.kr/api/typ01/url/wrn_now_data.php");
+        const primaryUrl = new URL("https://apihub.kma.go.kr/api/typ01/url/wrn_now_data_new.php");
         primaryUrl.searchParams.set("fe", "f");
         primaryUrl.searchParams.set("disp", "0");
         primaryUrl.searchParams.set("help", "1");
         primaryUrl.searchParams.set("authKey", authKey!);
-        const primaryText = await fetchKmaText(primaryUrl.toString());
+        
+        let primaryText = "";
+        try {
+          primaryText = await fetchKmaText(primaryUrl.toString());
+        } catch (e) {
+          primaryText = "Primary API failed";
+        }
 
         const allRows = parseNowWarningRows(primaryText);
-        const dgRows = allRows.filter(isDaeguGyeongbukRow);
-
-        let htmlText = "";
-        try {
-          htmlText = await fetchKmaText("https://www.kma.go.kr/weather/special/special_day_05.jsp");
-        } catch (e) {}
-
-        const finalItemsResult: any[] = []; // This would usually call the logic above, but for audit we simulate some checks
         
-        const htmlParsed = parseWarningText(htmlText);
-        
-        const allWarnings = [...htmlParsed];
-        const active = sortWarningsForDisplay(allWarnings.filter(w => !isPreliminaryWarning(w)));
-        const preliminary = sortWarningsForDisplay(allWarnings.filter(w => isPreliminaryWarning(w)));
+        const warningGroups: any[] = [];
+        const groupMap = new Map<string, any>();
+
+        allRows.forEach(row => {
+           const regionalInfo = classifyWarningRegion(row);
+           if (!regionalInfo) return;
+
+           const section = normalizeWarningLevel(row.LVL) === "예비특보" ? "preliminary" : "active";
+           if (section === "active" && row.CMD.includes("해제")) return;
+
+           const groupKey = `${section}:${normalizeWarningType(row.WRN)}:${normalizeWarningLevel(row.LVL)}`;
+           if (!groupMap.has(groupKey)) {
+             groupMap.set(groupKey, {
+               warningType: makeWarningName(row.WRN, row.LVL),
+               wrn: normalizeWarningType(row.WRN),
+               lvl: normalizeWarningLevel(row.LVL),
+               section,
+               hasDaeguCore: false,
+               hasGunwi: false,
+               daeguDisplay: null,
+               regionGroupsMap: {
+                 gyeongbuk: new Set(),
+                 sea: new Set()
+               },
+               rawRegIds: []
+             });
+             warningGroups.push(groupMap.get(groupKey));
+           }
+
+           const group = groupMap.get(groupKey);
+           group.rawRegIds.push(row.REG_ID);
+
+           if (regionalInfo.group === "daeguCore") group.hasDaeguCore = true;
+           else if (regionalInfo.group === "daeguGunwi") group.hasGunwi = true;
+           else if (regionalInfo.group === "gyeongbuk") group.regionGroupsMap.gyeongbuk.add(regionalInfo.displayName);
+           else if (regionalInfo.group === "sea") group.regionGroupsMap.sea.add(regionalInfo.displayName);
+        });
+
+        const activeWarnings = warningGroups.filter(g => g.section === "active").map(g => {
+          g.daeguDisplay = buildDaeguDisplayRegion(g.hasDaeguCore, g.hasGunwi);
+          g.displayRegionGroups = [
+            { key: "gyeongbuk", label: "경북", regions: sortGyeongbukRegions(Array.from(g.regionGroupsMap.gyeongbuk)) },
+            { key: "daegu", label: "대구", regions: g.daeguDisplay ? [g.daeguDisplay] : [] },
+            { key: "sea", label: "해상", regions: Array.from(g.regionGroupsMap.sea).sort() }
+          ].filter(rg => rg.regions.length > 0);
+          delete g.regionGroupsMap;
+          return g;
+        });
+
+        const preliminaryWarnings = warningGroups.filter(g => g.section === "preliminary").map(g => {
+          g.daeguDisplay = buildDaeguDisplayRegion(g.hasDaeguCore, g.hasGunwi);
+          g.displayRegionGroups = [
+            { key: "gyeongbuk", label: "경북", regions: sortGyeongbukRegions(Array.from(g.regionGroupsMap.gyeongbuk)) },
+            { key: "daegu", label: "대구", regions: g.daeguDisplay ? [g.daeguDisplay] : [] },
+            { key: "sea", label: "해상", regions: Array.from(g.regionGroupsMap.sea).sort() }
+          ].filter(rg => rg.regions.length > 0);
+          delete g.regionGroupsMap;
+          return g;
+        });
 
         return res.json({
            type: "warning",
+           source: "wrn_now_data_new.php",
            encoding: {
              used: "cp949",
-             hasBrokenText: isBrokenKorean(primaryText),
-             sampleDecodedLines: allRows.slice(0, 3).map(r => r.rawLine)
+             hasBrokenText: isBrokenKorean(primaryText)
            },
-           primaryEndpoint: "wrn_now_data.php",
-           htmlFallbackEndpoint: "https://www.kma.go.kr/weather/special/special_day_05.jsp",
-           parsedNowDataRowCount: allRows.length,
-           filteredDaeguGyeongbukNowDataRowCount: dgRows.length,
-           parsedRegionMapCount: warningRegionMap ? Object.keys(warningRegionMap).length : 0,
-           sampleMatchedRows: dgRows.slice(0, 5),
-           contains: {
-             dryAdvisory: primaryText.includes("건조주의보") || htmlText.includes("건조주의보"),
-             daegu: primaryText.includes("대구") || htmlText.includes("대구"),
-             daeguExclusion: htmlText.includes("대구(군위 제외)"),
-             gyeongbuk: (primaryText.includes("경북") || primaryText.includes("경상북도")) || htmlText.includes("경북"),
-             andong: primaryText.includes("안동") || htmlText.includes("안동"),
-           },
-           activeWarnings: active,
-           preliminaryWarnings: preliminary,
+           parsedRows: allRows.slice(0, 10),
+           activeWarnings,
+           preliminaryWarnings,
+           daeguGunwiRuleTests: [
+             { case: "daegu_only", hasDaeguCore: true, hasGunwi: false, expected: "대구(군위 제외)", result: buildDaeguDisplayRegion(true, false) },
+             { case: "daegu_and_gunwi", hasDaeguCore: true, hasGunwi: true, expected: "대구", result: buildDaeguDisplayRegion(true, true) },
+             { case: "gunwi_only", hasDaeguCore: false, hasGunwi: true, expected: "대구 군위", result: buildDaeguDisplayRegion(false, true) }
+           ],
            counts: {
-             active: active.length,
-             preliminary: preliminary.length,
-             total: active.length + preliminary.length
-           },
-           htmlParsedCount: htmlParsed.length
+             active: activeWarnings.length,
+             preliminary: preliminaryWarnings.length,
+             total: activeWarnings.length + preliminaryWarnings.length
+           }
         });
     }
 
