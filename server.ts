@@ -1473,6 +1473,30 @@ async function startServer() {
     "울진", "포항", "경주", "경북북동산지"
   ];
 
+  const ALLOWED_DG_GB_SEA_REG_IDS = new Set([
+    "S1131200", // 경북남부앞바다
+    "S1131300", // 경북북부앞바다
+    "S1132210", // 동해남부북쪽안쪽먼바다
+    "S1132220"  // 동해남부북쪽바깥먼바다
+  ]);
+
+  const ALLOWED_DG_GB_SEA_NAMES = new Set([
+    "경북남부앞바다",
+    "경북북부앞바다",
+    "동해남부북쪽안쪽먼바다",
+    "동해남부북쪽바깥먼바다"
+  ]);
+
+  const BLOCKED_SEA_KEYWORDS = [
+    "서해", "남해", "제주", "전남", "전북", "충남", "인천", "경기", 
+    "울산앞바다", "부산앞바다", "동해남부남쪽"
+  ];
+
+  const isBlockedSeaRegion = (regKo: string) => {
+    const text = String(regKo || "");
+    return BLOCKED_SEA_KEYWORDS.some(keyword => text.includes(keyword));
+  };
+
   const formatTmEfWithPrecis = (tmEf: string) => {
     if (!tmEf || tmEf.length < 12) return tmEf;
     const datePart = `${tmEf.slice(0, 4)}-${tmEf.slice(4, 6)}-${tmEf.slice(6, 8)}`;
@@ -1529,15 +1553,11 @@ async function startServer() {
     if (regId.startsWith("L107")) {
       return { group: "gyeongbuk", displayName: simplifyWarningRegionName(regKo) };
     }
-    if (
-      regId.startsWith("S113") ||
-      regKo.includes("동해남부") ||
-      regKo.includes("먼바다") ||
-      regKo.includes("앞바다") ||
-      regKo.includes("연안바다")
-    ) {
-      if (regKo.includes("제주")) return null;
-      return { group: "sea", displayName: regKo };
+    if (regId.startsWith("S")) {
+      if (isBlockedSeaRegion(regKo)) return null;
+      if (ALLOWED_DG_GB_SEA_REG_IDS.has(regId) || ALLOWED_DG_GB_SEA_NAMES.has(regKo)) {
+        return { group: "sea", displayName: regKo };
+      }
     }
     return null;
   };
@@ -2141,8 +2161,22 @@ async function startServer() {
         const warningGroups: any[] = [];
         const groupMap = new Map<string, any>();
 
+        const includedSeaRows: any[] = [];
+        const excludedSeaRows: any[] = [];
+
         allRows.forEach(row => {
            const regionalInfo = classifyWarningRegion(row);
+           
+           if (String(row.REG_ID || "").startsWith("S")) {
+             if (regionalInfo && regionalInfo.group === "sea") {
+               includedSeaRows.push({ regId: row.REG_ID, regKo: row.REG_KO, wrn: row.WRN, lvl: row.LVL });
+             } else {
+               let reason = "not_in_dg_gb_sea_allowlist";
+               if (isBlockedSeaRegion(row.REG_KO)) reason = "blocked_sea_keyword_detected";
+               excludedSeaRows.push({ regId: row.REG_ID, regKo: row.REG_KO, wrn: row.WRN, lvl: row.LVL, reason });
+             }
+           }
+
            if (!regionalInfo) return;
 
            const section = normalizeWarningLevel(row.LVL) === "예비특보" ? "preliminary" : "active";
@@ -2206,6 +2240,12 @@ async function startServer() {
              hasBrokenText: isBrokenKorean(primaryText)
            },
            parsedRows: allRows.slice(0, 10),
+           seaWarningFilter: {
+             allowedSeaRegIds: Array.from(ALLOWED_DG_GB_SEA_REG_IDS),
+             allowedSeaNames: Array.from(ALLOWED_DG_GB_SEA_NAMES),
+             includedSeaRows,
+             excludedSeaRows
+           },
            activeWarnings,
            preliminaryWarnings,
            daeguGunwiRuleTests: [
